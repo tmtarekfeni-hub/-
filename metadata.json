@@ -1,0 +1,6 @@
+{
+  "name": "Hishab Nikash (হিসাব নিকাশ)",
+  "description": "Debt and payment management application with bill generation and payment tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
