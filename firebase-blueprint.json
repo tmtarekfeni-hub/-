@@ -1,0 +1,39 @@
+{
+  "entities": {
+    "Transaction": {
+      "title": "Transaction",
+      "description": "A financial transaction record.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["dena", "paona"] },
+        "personName": { "type": "string" },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "format": "date-time" },
+        "note": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "paid"] },
+        "dueDate": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "type", "personName", "amount", "date", "status"]
+    },
+    "AppSettings": {
+      "title": "App Settings",
+      "description": "Global application settings.",
+      "type": "object",
+      "properties": {
+        "userName": { "type": "string" },
+        "businessName": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "/transactions/{transactionId}": {
+      "schema": "Transaction",
+      "description": "Collection of all transactions."
+    },
+    "/settings/global": {
+      "schema": "AppSettings",
+      "description": "Global settings document."
+    }
+  }
+}

@@ -4,7 +4,7 @@
  */
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { Plus, Wallet, ArrowDownCircle, ArrowUpCircle, Search, FileText, LayoutDashboard, History, Settings, Menu, Users, X as CloseIcon } from 'lucide-react';
+import { Plus, Wallet, ArrowDownCircle, ArrowUpCircle, Search, FileText, LayoutDashboard, History, Settings, Menu, Users, X as CloseIcon, LogOut } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Transaction, AppState } from './types';
 import { formatCurrency, cn } from './lib/utils';
@@ -16,8 +16,17 @@ import Dashboard from './components/Dashboard';
 import TransactionList from './components/TransactionList';
 import TransactionForm from './components/TransactionForm';
 import BillModal from './components/BillModal';
+import Login from './components/Login';
+import SettingsModal from './components/SettingsModal';
+
+import { collection, onSnapshot, doc, setDoc, deleteDoc, updateDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from './lib/firebase';
 
 const STORAGE_KEY = 'hishab_nikash_data';
+import { signInAnonymously } from 'firebase/auth';
+import { auth } from './lib/firebase';
+
+const AUTH_KEY = 'hishab_nikash_auth';
 
 const initialData: AppState = {
   transactions: [],
@@ -26,9 +35,12 @@ const initialData: AppState = {
 };
 
 export default function App() {
-  const [data, setData] = useState<AppState>(() => {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    return saved ? JSON.parse(saved) : initialData;
+  const [data, setData] = useState<AppState>(initialData);
+
+  const [isLoading, setIsLoading] = useState(true);
+
+  const [isLoggedIn, setIsLoggedIn] = useState<boolean>(() => {
+    return localStorage.getItem(AUTH_KEY) === 'true';
   });
 
   const [activeTab, setActiveTab] = useState<'dashboard' | 'history'>('dashboard');
@@ -36,46 +48,153 @@ export default function App() {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<Transaction | null>(null);
   const [selectedForBill, setSelectedForBill] = useState<Transaction | null>(null);
+  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
 
   const [historyFilter, setHistoryFilter] = useState<'all' | 'loan' | 'paid' | 'pending'>('all');
 
-  // Persist to localStorage
+  // Initial Load & Firestore Sync
   useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-  }, [data]);
+    setIsLoading(true);
+    
+    // Subscribe to transactions
+    const unsubscribeTransactions = onSnapshot(collection(db, 'transactions'), (snapshot) => {
+      const transactions = snapshot.docs.map(doc => ({
+        id: doc.id,
+        ...doc.data()
+      })) as Transaction[];
+      
+      // Sort by date descending
+      transactions.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      
+      setData(prev => ({ ...prev, transactions }));
+      setIsLoading(false);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'transactions');
+    });
 
-  const addOrUpdateTransaction = (transaction: Transaction) => {
-    const isNew = !data.transactions.find(t => t.id === transaction.id);
-    if (isNew) {
-      setData(prev => ({
-        ...prev,
-        transactions: [transaction, ...prev.transactions],
-      }));
-    } else {
-      setData(prev => ({
-        ...prev,
-        transactions: prev.transactions.map(t => t.id === transaction.id ? transaction : t),
-      }));
+    // Subscribe to settings
+    const unsubscribeSettings = onSnapshot(doc(db, 'settings', 'global'), (snapshot) => {
+      if (snapshot.exists()) {
+        const settings = snapshot.data();
+        setData(prev => ({
+          ...prev,
+          userName: settings.userName || '',
+          businessName: settings.businessName || 'আমার ব্যবসা',
+        }));
+      }
+    }, (error) => {
+      handleFirestoreError(error, OperationType.GET, 'settings/global');
+    });
+
+    return () => {
+      unsubscribeTransactions();
+      unsubscribeSettings();
+    };
+  }, []);
+
+  // Migration from localStorage to Firestore (One-time)
+  useEffect(() => {
+    const migrateData = async () => {
+      // We only run migration if we are logged in
+      if (!isLoggedIn) return;
+      
+      const saved = localStorage.getItem(STORAGE_KEY);
+      if (saved) {
+        const localData = JSON.parse(saved) as AppState;
+        
+        // Only migrate if local storage has data and we haven't migrated before
+        const hasMigrated = localStorage.getItem('hishab_nikash_migrated') === 'true';
+        
+        if (!hasMigrated && localData.transactions.length > 0) {
+          try {
+            const batch = writeBatch(db);
+            
+            // Migrate transactions
+            localData.transactions.forEach(t => {
+              const transactionRef = doc(db, 'transactions', t.id);
+              batch.set(transactionRef, t);
+            });
+            
+            // Migrate settings
+            const settingsRef = doc(db, 'settings', 'global');
+            batch.set(settingsRef, {
+              userName: localData.userName,
+              businessName: localData.businessName,
+              updatedAt: serverTimestamp()
+            }, { merge: true });
+            
+            await batch.commit();
+            localStorage.setItem('hishab_nikash_migrated', 'true');
+            console.log('Migration to Firestore complete');
+          } catch (error) {
+            console.error('Migration failed:', error);
+          }
+        }
+      }
+    };
+    migrateData();
+  }, [isLoggedIn]);
+
+  const handleLogin = async () => {
+    try {
+      await signInAnonymously(auth);
+      setIsLoggedIn(true);
+      localStorage.setItem(AUTH_KEY, 'true');
+    } catch (error) {
+      console.error('Firebase Auth failed:', error);
+      // Fallback to simple state if auth fails for some reason
+      setIsLoggedIn(true);
+      localStorage.setItem(AUTH_KEY, 'true');
     }
-    setIsFormOpen(false);
-    setEditingTransaction(null);
   };
 
-  const deleteTransaction = (id: string) => {
-    setData(prev => ({
-      ...prev,
-      transactions: prev.transactions.filter(t => t.id !== id),
-    }));
+  const handleLogout = async () => {
+    if (confirm('আপনি কি নিশ্চিত যে আপনি লগ আউট করতে চান?')) {
+      try {
+        await auth.signOut();
+        setIsLoggedIn(false);
+        localStorage.removeItem(AUTH_KEY);
+      } catch (error) {
+        console.error('Logout failed:', error);
+      }
+    }
   };
 
-  const toggleStatus = (id: string) => {
-    setData(prev => ({
-      ...prev,
-      transactions: prev.transactions.map(t => 
-        t.id === id ? { ...t, status: t.status === 'paid' ? 'pending' : 'paid' } : t
-      ),
-    }));
+  const addOrUpdateTransaction = async (transaction: Transaction) => {
+    const transactionId = transaction.id || doc(collection(db, 'transactions')).id;
+    const cleanTransaction = { ...transaction, id: transactionId };
+    
+    try {
+      await setDoc(doc(db, 'transactions', transactionId), cleanTransaction);
+      setIsFormOpen(false);
+      setEditingTransaction(null);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `transactions/${transactionId}`);
+    }
+  };
+
+  const deleteTransaction = async (id: string) => {
+    if (confirm('আপনি কি নিশ্চিত যে আপনি এটি মুছে ফেলতে চান?')) {
+      try {
+        await deleteDoc(doc(db, 'transactions', id));
+      } catch (error) {
+        handleFirestoreError(error, OperationType.DELETE, `transactions/${id}`);
+      }
+    }
+  };
+
+  const toggleStatus = async (id: string) => {
+    const transaction = data.transactions.find(t => t.id === id);
+    if (!transaction) return;
+
+    try {
+      await updateDoc(doc(db, 'transactions', id), {
+        status: transaction.status === 'paid' ? 'pending' : 'paid'
+      });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `transactions/${id}`);
+    }
   };
 
   const filteredTransactions = useMemo(() => {
@@ -189,6 +308,16 @@ export default function App() {
           label="লেনদেন ইতিহাস"
         />
 
+        <button 
+          onClick={handleLogout}
+          className="w-full flex items-center gap-3 px-3 py-3 text-rose-500 hover:bg-rose-50 rounded-xl transition-all font-bold text-sm"
+        >
+          <div className="p-1.5 rounded-lg">
+            <LogOut size={20} />
+          </div>
+          <span>লগ আউট</span>
+        </button>
+
         <div className="pt-6 pb-2">
           <div className="px-2 mb-3 space-y-2">
             <div className="flex items-center justify-between">
@@ -296,14 +425,30 @@ export default function App() {
 
       <div className="p-4 border-t border-gray-100">
         <NavButton 
-          active={false} 
-          onClick={() => {}}
+          active={isSettingsOpen} 
+          onClick={() => setIsSettingsOpen(true)}
           icon={<Settings size={20} />}
           label="সেটিংস"
         />
       </div>
     </div>
   );
+
+  if (!isLoggedIn) {
+    return <Login onLogin={handleLogin} />;
+  }
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-[#F8F9FA] flex flex-col items-center justify-center space-y-6">
+        <div className="w-16 h-16 border-4 border-indigo-100 border-t-indigo-600 rounded-full animate-spin shadow-lg shadow-indigo-100" />
+        <div className="text-center space-y-2">
+          <h2 className="text-xl font-black text-gray-900 tracking-tight">লোড হচ্ছে...</h2>
+          <p className="text-xs font-bold text-gray-400 uppercase tracking-widest">ডেটাবেস থেকে তথ্য আনা হচ্ছে</p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F8F9FA] text-[#1A1C1E] font-sans">
@@ -370,8 +515,8 @@ export default function App() {
             mobile
           />
           <NavButton 
-            active={false} 
-            onClick={() => {}} 
+            active={isSettingsOpen} 
+            onClick={() => setIsSettingsOpen(true)} 
             icon={<Settings size={20} />} 
             label="সেটিং" 
             mobile
@@ -485,6 +630,13 @@ export default function App() {
             transaction={selectedForBill}
             businessName={data.businessName}
             onClose={() => setSelectedForBill(null)}
+          />
+        )}
+        {isSettingsOpen && (
+          <SettingsModal 
+            userName={data.userName}
+            businessName={data.businessName}
+            onClose={() => setIsSettingsOpen(false)}
           />
         )}
       </AnimatePresence>

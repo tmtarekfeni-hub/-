@@ -1,0 +1,63 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Entity Validations
+    function isValidTransaction(data) {
+      return data.keys().hasAll(['id', 'type', 'personName', 'amount', 'date', 'status']) &&
+             data.id is string && data.id.size() <= 128 &&
+             data.type in ['dena', 'paona'] &&
+             data.personName is string && data.personName.size() > 0 && data.personName.size() <= 200 &&
+             data.amount is number && data.amount >= 0 &&
+             data.date is string &&
+             data.status in ['pending', 'paid'] &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 1000)) &&
+             (!('dueDate' in data) || (data.dueDate is string));
+    }
+
+    function isValidAppSettings(data) {
+      return (!('userName' in data) || (data.userName is string && data.userName.size() <= 100)) &&
+             (!('businessName' in data) || (data.businessName is string && data.businessName.size() <= 100));
+    }
+
+    // Collection Rules
+    match /transactions/{transactionId} {
+      allow list, get: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(transactionId) && isValidTransaction(incoming());
+      allow update: if isSignedIn() && isValidId(transactionId) && isValidTransaction(incoming()) && (
+        // Action: Generic Update
+        incoming().diff(existing()).affectedKeys().hasAny(['status', 'amount', 'note', 'type', 'personName', 'dueDate', 'date']) &&
+        incoming().id == existing().id // Immutable ID
+      );
+      allow delete: if isSignedIn() && isValidId(transactionId);
+    }
+
+    match /settings/global {
+      allow get: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidAppSettings(incoming());
+      // No deletion allowed for global settings
+      allow delete: if false;
+    }
+  }
+}
